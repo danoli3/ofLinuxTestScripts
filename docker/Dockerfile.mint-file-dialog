@@ -1,0 +1,12 @@
+# Mint 22.3 (Zena), matching the reporter of openFrameworks issue #8693.
+# Only test tooling belongs here; the runner invokes the checkout's OF setup.
+FROM linuxmintd/mint22.3-amd64:latest
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+    build-essential git cmake pkg-config binutils xvfb xauth \
+    curl wget unzip ca-certificates ccache sudo file \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

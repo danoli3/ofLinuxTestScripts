@@ -1,5 +1,33 @@
 # Test results
 
+## CMake file dialogs, 2026-12-08 (issue #8693)
+
+Local reproduction used OF `a41a1d6dd3f4e9e5a0820d5e0e3b2a2dceb1d25d`,
+the cached `linuxmintd/mint22-amd64` image (which reports Ubuntu 24.04.5),
+GCC 13.3, CMake 3.28.3, GTK 3.24.41, system libpng 1.6.43 and Apothecary
+libpng 1.6.59 / FreeImage 3.19.33. This local run does not establish the
+exact Mint 22.3 desktop environment; the PR workflow uses the Mint 22.3 image.
+
+| Check | Original CMake link | With `--exclude-libs,libpng16.a` |
+|---|---|---|
+| Defined dynamic `png_*` exports | 240 | 0 |
+| OF PNG encode/decode | PASS | PASS |
+| GTK PNG decode | PASS | PASS |
+| Open/folder/save dialogs under Xvfb | `munmap_chunk(): invalid pointer`, exit 134 on open | All three open and cancel, exit 0 |
+
+Both runs used the same compiled OF core; only the app's link changed.
+OF menu setup was required before compiling. The first setup failed because
+`scripts/linux/download_projectGenerator.sh` was committed as mode 0644 but
+invoked directly. Applying `patches/linux-project-generator-executable.patch`
+to the disposable OF checkout made the full menu setup pass. This is a
+separate prerequisite from the libpng fix, applied explicitly by the workflow.
+
+Local logs (gitignored): `issue-8693-setup.log`, `issue-8693-setup-retry.log`,
+`issue-8693-baseline-build.log`, `issue-8693-baseline-runtime.log`,
+`issue-8693-patched.log`, and `issue-8693-environment.log`.
+
+## Earlier Linux matrix results
+
 Last updated: 2026-10-25. openFrameworks branch under test: `linux2026`
 (head `029798f03` at time of the GitHub runs; Pi runs at `1d0f764c0`+).
 Harness: this repo. GitHub runs execute on native runners

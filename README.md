@@ -147,6 +147,52 @@ checkout that includes the `OF_GL_API` switch.
 `PLATFORM_ARCH=<arch>` and `CROSS_COMPILING=0` and builds natively instead of
 with the cross toolchain.
 
+## CMake file dialogs (issue #8693)
+
+[Linux Mint CMake file dialogs](https://github.com/danoli3/ofLinuxTestScripts/actions/workflows/mint-file-dialog.yml)
+runs on relevant pull requests and supports manual dispatch. It uses the Mint
+22.3 image and pins OF to `a41a1d6dd` by default, the revision that reproduced
+the crash locally. The job requires the original invalid-pointer crash before
+applying the patch, then requires passing PNG and dialog checks afterwards.
+Setup and build failures cannot count as a reproduced crash. Logs are uploaded
+as the `mint-22.3-file-dialog` artifact. Manual runs can select `of_repo` and
+`of_ref` for another unfixed OF checkout.
+
+The standalone `scripts/inside/file-dialog.sh` regression runs OF's dependency
+setup, builds a CMake app, checks that bundled `png_*` symbols stay private, and
+runs it under Xvfb. The app checks OF PNG encoding/decoding, the system GTK PNG
+loader, and cancellation of open, folder and save dialogs. A timeout fails hung
+dialogs. This is separate from the normal Make tests and lib-path smoke checks.
+
+```bash
+docker buildx build --load --platform linux/amd64 -t of-linux-test:mint-file-dialog \
+  -f docker/Dockerfile.mint-file-dialog docker
+docker run --rm --platform linux/amd64 \
+  -v "$OF_ROOT:/src" -v "$PWD:/harness:ro" -e OF_ARCH=64 \
+  of-linux-test:mint-file-dialog bash /harness/scripts/inside/file-dialog.sh
+```
+
+Set `FILE_DIALOG_CONFIG=Debug` in the container environment to test Debug;
+Release is the default. The test requires the CMake-enabled OF checkout and GTK 3.
+It uses the checkout as supplied and does not inject linker fixes.
+
+`patches/8693-linux-cmake-libpng.patch` contains the proposed upstream fix:
+hide exports from `libpng16.a` through Linux's transitive CMake link options.
+Apply it to a disposable OF checkout to compare before and after:
+
+```bash
+git -C "$OF_ROOT" apply "$PWD/patches/8693-linux-cmake-libpng.patch"
+```
+
+If OF setup fails launching `scripts/linux/download_projectGenerator.sh`
+because that file is committed without its executable bit, the separate
+`patches/linux-project-generator-executable.patch` restores it. Apply that
+upstream prerequisite to the disposable checkout and rerun the full setup;
+the harness does not bypass setup failures.
+
+The cached `linuxmintd/mint22-amd64` image used during investigation reports
+Ubuntu 24.04, so it cannot establish reproduction specifically on Mint 22.3.
+
 ## Network flakiness
 
 The Dockerfiles configure apt (`Acquire::Retries 5`) and dnf (`retries=10`) to
