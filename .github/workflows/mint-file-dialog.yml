@@ -1,0 +1,108 @@
+name: Linux Mint CMake file dialogs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mint-file-dialog.yml
+      - docker/Dockerfile.mint-file-dialog
+      - scripts/inside/file-dialog.sh
+      - scripts/inside/setup-of.sh
+      - scripts/tests/cmake-file-dialog/**
+      - patches/**
+  workflow_dispatch:
+    inputs:
+      of_repo:
+        description: openFrameworks repository
+        default: openframeworks/openFrameworks
+      of_ref:
+        description: OF revision with the unfixed issue (pinned local reproduction)
+        default: a41a1d6dd3f4e9e5a0820d5e0e3b2a2dceb1d25d
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mint-file-dialog-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dialogs:
+    name: Mint 22.3 / CMake / before and after
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v7
+      - name: Checkout openFrameworks reproduction
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.of_repo || 'openframeworks/openFrameworks' }}
+          ref: ${{ inputs.of_ref || 'a41a1d6dd3f4e9e5a0820d5e0e3b2a2dceb1d25d' }}
+          path: openFrameworks
+      - name: Check harness scripts
+        run: |
+          bash -n scripts/inside/file-dialog.sh scripts/inside/setup-of.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+      - uses: docker/setup-buildx-action@v4
+      - name: Build Mint 22.3 test image
+        run: |
+          set -o pipefail
+          mkdir -p results/file-dialog
+          docker buildx build --load --platform linux/amd64 \
+            -t of-linux-test:mint-file-dialog \
+            -f docker/Dockerfile.mint-file-dialog docker \
+            2>&1 | tee results/file-dialog/image-build.log
+      - name: Apply upstream setup prerequisite
+        run: |
+          # The pinned checkout commits this directly invoked wrapper as 0644.
+          # Fix it explicitly in OF; a failed menu setup still fails the test.
+          if test -x openFrameworks/scripts/linux/download_projectGenerator.sh; then
+            echo "Project Generator downloader is already executable"
+          else
+            git -C openFrameworks apply "$PWD/patches/linux-project-generator-executable.patch"
+          fi
+      - name: Start Mint test container
+        run: |
+          docker run -d --name of-mint-dialog --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE/openFrameworks:/src" \
+            -v "$GITHUB_WORKSPACE:/harness:ro" \
+            -e OF_ARCH=64 -e LC_ALL=C.UTF-8 -e LANG=C.UTF-8 \
+            of-linux-test:mint-file-dialog sleep infinity
+          docker image inspect of-linux-test:mint-file-dialog > results/file-dialog/image.json
+          docker exec of-mint-dialog bash -c \
+            'cat /etc/os-release; cat /etc/apt/sources.list.d/*; git -C /src rev-parse HEAD' \
+            | tee results/file-dialog/environment.log
+      - name: Reproduce the unpatched crash
+        run: |
+          set -o pipefail
+          set +e
+          docker exec of-mint-dialog bash /harness/scripts/inside/file-dialog.sh \
+            2>&1 | tee results/file-dialog/before.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 1
+          # Setup, compile, display or PNG failures cannot masquerade as the bug.
+          grep -Fx 'PNG_EXPORTS:FAIL (bundled libpng symbols are visible to system libraries)' results/file-dialog/before.log
+          grep -Fx 'OF_PNG_ROUNDTRIP:PASS' results/file-dialog/before.log
+          grep -Fx 'GTK_PNG_DECODE:PASS' results/file-dialog/before.log
+          grep -F 'munmap_chunk(): invalid pointer' results/file-dialog/before.log
+          grep -Fx 'FILE_DIALOG_RUNTIME_EXIT:134' results/file-dialog/before.log
+      - name: Apply the proposed libpng export fix
+        run: git -C openFrameworks apply "$PWD/patches/8693-linux-cmake-libpng.patch"
+      - name: Verify PNG support and dialogs with the fix
+        run: |
+          set -o pipefail
+          docker exec of-mint-dialog bash /harness/scripts/inside/file-dialog.sh \
+            2>&1 | tee results/file-dialog/after.log
+          for marker in PNG_EXPORTS:PASS OF_PNG_ROUNDTRIP:PASS GTK_PNG_DECODE:PASS OF_FILE_DIALOGS:PASS FILE_DIALOG_RUNTIME_EXIT:0 FILE_DIALOG_EXIT:0; do
+            grep -Fx "$marker" results/file-dialog/after.log
+          done
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mint-22.3-file-dialog
+          path: results/file-dialog/
+      - name: Remove test container
+        if: always()
+        run: docker rm -f of-mint-dialog || true
